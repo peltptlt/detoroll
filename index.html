@@ -39,6 +39,9 @@ input[type=range]{flex:1;min-width:120px;accent-color:var(--acc)}
 @keyframes tumble{to{transform:rotate(360deg)}}
 @keyframes pop{0%{transform:scale(1.6)}100%{transform:scale(1)}}
 @media(prefers-reduced-motion:reduce){.dice .roll,.dice .land{animation:none}}
+.flash{animation:burst .7s ease-out;transform-box:fill-box;transform-origin:center}
+@keyframes burst{from{transform:scale(1);opacity:1}to{transform:scale(2.8);opacity:0}}
+@media(prefers-reduced-motion:reduce){.flash{animation:none}}
 .pick{cursor:pointer}.pick .ring{animation:blink 1s ease-in-out infinite}
 @keyframes blink{50%{opacity:.25}}
 @media(prefers-reduced-motion:reduce){.pick .ring{animation:none}}
@@ -50,7 +53,7 @@ input[type=range]{flex:1;min-width:120px;accent-color:var(--acc)}
 </style>
 </head>
 <body>
-<h1>デトロール <span class="sub">サイコロを集めて、出目の多さで関所を突破する。</span></h1>
+<h1>デトロール <span class="sub">サイコロを集めて、出目の多さで関所を突破する</span></h1>
 <div class="hud" id="hud"></div>
 <div class="board"><svg id="svg" viewBox="0 0 396 710"></svg></div>
 <div class="dock">
@@ -164,13 +167,14 @@ function render(){
   });
   g+=`<circle cx="${cur.x}" cy="${cur.y}" r="21" fill="none" stroke="var(--acc)" stroke-width="3"/>
       <text x="${cur.x}" y="${cur.y-24}" text-anchor="middle" font-size="16">🚶</text>`;
+  if(FLASH!=null){const t=S.map[FLASH];g+=`<circle class="flash" cx="${t.x}" cy="${t.y}" r="16" fill="none" stroke="var(--gold)" stroke-width="4"/>`}
   $('#svg').innerHTML=g;
   // actions
   const max=Math.min(atGate?gl:lim,S.dice);
   S.sel=Math.max(1,Math.min(S.sel||1,max||1));
-  $('#act').innerHTML=OPTS?`<b>残り ${REM}歩</b> <span class="sub">光っているマスをタップして進む先を選びます（来た道には戻れません）</span>`:(atGate
+  $('#act').innerHTML=OPTS?`<b>${REM}マス進む</b> <span class="sub">光っているマスから、止まる先をタップして選びます</span>`:(atGate
     ?`<b>⛩️ 関所</b> <span class="sub">合計 ${th} 以上で突破。負けても🎲は戻ります</span>`
-    :`<b>移動</b> <span class="sub">🎲を消費して振り、出目の合計だけ進む。本道から遠いマスほど強い報酬</span>`)
+    :`<b>移動</b> <span class="sub">🎲を消費して振り、出目ぴったり進んだ先で止まる。本道から遠いマスほど強い報酬</span>`)
    +`<div class="row"><span>使う🎲 <b id="selv">${S.sel}</b></span>
      <input type="range" id="rg" min="1" max="${Math.max(1,max)}" value="${S.sel}" ${max<1?'disabled':''} aria-label="使う🎲の数">
      <button class="main" data-a="go" ${max<1?'disabled':''}>${atGate?'挑む':'振る'}</button>
@@ -204,7 +208,26 @@ async function showRoll(a,note,cls){
 }
 const fmt=a=>a.map(x=>FACE[x]).join('')+`(${sm(a)})`;
 
-let OPTS=null,REM=0,PICK=null;
+// 出目ぴったりで止まれるマス（マスid→経路）。来た道へ即引き返す動きは不可、関所は強制ストップ
+function reach(n){
+  let cur=new Map([[S.pos+'|-1',[]]]);const out=new Map();
+  for(let k=1;k<=n;k++){
+    const nl=new Map();
+    for(const[key,path]of cur){
+      const[c,pv]=key.split('|').map(Number);
+      let nx=S.map[c].next.filter(id=>id!==pv);if(!nx.length)nx=S.map[c].next;
+      for(const to of nx){
+        const np=path.concat(to);
+        if(S.map[to].type=='gate'){if(!out.has(to))out.set(to,np)}
+        else if(!nl.has(to+'|'+c))nl.set(to+'|'+c,np);
+      }
+    }
+    cur=nl;
+  }
+  for(const[key,path]of cur){const id=+key.split('|')[0];if(!out.has(id))out.set(id,path)}
+  return out;
+}
+let OPTS=null,REM=0,PICK=null,FLASH=null;
 function pickTile(o,rem){OPTS=o;REM=rem;render();return new Promise(r=>{PICK=r})}
 function onPick(id){if(!OPTS||!OPTS.includes(id))return;const r=PICK;OPTS=null;PICK=null;r(id)}
 async function choose(opts){
@@ -213,24 +236,33 @@ async function choose(opts){
   return opts[i];
 }
 
+async function effect(t,icon,text,cls){
+  FLASH=t.id;render();
+  $('#dice').innerHTML=`<span class="d land">${icon}</span><span class="sum ${cls||''}">${text}</span>`;
+  await sleep(matchMedia('(prefers-reduced-motion: reduce)').matches?200:800);
+  FLASH=null;render();
+}
 async function land(t){
-  const s=S.stage,m=[0,1,2.5,4][t.tier];
-  if(t.type=='coin'){const v=Math.round((4+rnd(4)+s*3)*m);S.coins+=v;log(`🪙 ${v}💰 を拾った`)}
-  else if(t.type=='dice'){const v=t.tier;S.dice+=v;log(`🎲 +${v}`)}
+  const s=S.stage,m=[0,1,2.5,4][t.tier];let ic=ICON[t.type],tx='',cl='win';
+  if(t.type=='coin'){const v=Math.round((4+rnd(4)+s*3)*m);S.coins+=v;tx=`${v}💰 を拾った`}
+  else if(t.type=='dice'){S.dice+=t.tier;tx=`🎲 +${t.tier}`}
   else if(t.type=='item'){
     const pool=t.tier==3?['gate','reroll','super']:t.tier==2?['boost','floor','gate','reroll']:['boost','floor'];
-    const k=pool[rnd(pool.length)];addItem(k);log(`🎁 ${ITEMS[k].n} を手に入れた`);
+    const k=pool[rnd(pool.length)];addItem(k);ic='🎁';tx=`${ITEMS[k].n} を手に入れた`;
   }
   else if(t.type=='event'){
     const r=rnd(5);
-    if(r==0){S.dice++;log('❓ 旅人に助けられた。🎲+1')}
-    else if(r==1){const v=Math.round((8+rnd(8)+s*4)*m);S.coins+=v;log(`❓ 財布を拾った。+${v}💰`)}
-    else if(r==2){S.buff.move+=3;log('❓ 追い風が吹いた。次の移動+3')}
-    else if(r==3){const v=Math.min(S.coins,5+s*3);S.coins-=v;log(`❓ 山賊に出くわした。-${v}💰`)}
-    else{if(S.dice>0){S.dice--;log('❓ 足をくじいた。🎲-1')}else log('❓ 足をくじいたが、失う🎲はなかった')}
+    if(r==0){S.dice++;tx='旅人に助けられた。🎲+1'}
+    else if(r==1){const v=Math.round((8+rnd(8)+s*4)*m);S.coins+=v;tx=`財布を拾った。+${v}💰`}
+    else if(r==2){S.buff.move+=3;tx='追い風が吹いた。次の移動+3'}
+    else if(r==3){const v=Math.min(S.coins,5+s*3);S.coins-=v;tx=`山賊に出くわした。-${v}💰`;cl='lose'}
+    else{cl='lose';if(S.dice>0){S.dice--;tx='足をくじいた。🎲-1'}else tx='足をくじいたが、失う🎲はなかった'}
   }
-  else if(t.type=='shop'){render();await shop()}
-  else if(t.type=='gate')log('⛩️ 関所に着いた。ここで必ず止まる');
+  else if(t.type=='shop')tx='店に着いた';
+  else if(t.type=='gate')tx='関所に着いた。ここで必ず止まる';
+  log(`${ic} ${tx}`);
+  await effect(t,ic,tx,cl);
+  if(t.type=='shop')await shop();
   render();
 }
 
@@ -252,17 +284,14 @@ async function doMove(n){
   const a=roll(n);let steps=sm(a)+S.buff.move;const b=S.buff.move;S.buff.move=0;
   log(`🎲 ${fmt(a)}${b?` +${b}`:''} → ${steps}マス`);render();
   await showRoll(a,`${sm(a)}${b?` +${b}`:''} = ${steps}マス進む`);
-  let prev=-1;
-  while(steps>0){
-    const cur=S.map[S.pos];
-    if(cur.type=='gate')break;
-    let nx=cur.next.filter(id=>id!==prev);if(!nx.length)nx=cur.next.slice();
-    const to=nx.length>1?await pickTile(nx,steps):nx[0];
-    prev=S.pos;S.pos=to;steps--;
-    const fresh=!S.visited.includes(to);if(fresh)S.visited.push(to);
-    render();followPlayer();await sleep(200);
-    if(fresh)await land(S.map[to]);else if(S.map[to].type=='gate')log('⛩️ 関所に戻ってきた');
-  }
+  const ends=reach(steps);
+  if(!ends.size)return;
+  const opts=[...ends.keys()];
+  const to=opts.length==1?opts[0]:await pickTile(opts,steps);
+  for(const id of ends.get(to)){S.pos=id;render();followPlayer();await sleep(180)}
+  const t=S.map[to];
+  if(!S.visited.includes(to)){S.visited.push(to);await land(t)}
+  else if(t.type=='gate')log('⛩️ 関所に戻ってきた');
 }
 
 async function doGate(n){
