@@ -53,7 +53,7 @@ input[type=range]{flex:1;min-width:120px;accent-color:var(--acc)}
 </style>
 </head>
 <body>
-<h1>デトロール <span class="sub">サイコロを集めて、出目の多さで関所を突破する</span></h1>
+<h1>detoroll <span class="sub">サイコロを集めて、出目の多さで関所を突破する</span></h1>
 <div class="hud" id="hud"></div>
 <div class="board"><svg id="svg" viewBox="0 0 396 710"></svg></div>
 <div class="dock">
@@ -95,10 +95,17 @@ function pickType(tier){
   let r=rnd(100);for(const k in w){if((r-=w[k])<0)return k}return'coin';
 }
 const COLS=10,ROWS=7,MID=3;
+// 全マスが2方向以上につながる地図だけを採用する（スタート・関所も含む）
 function genMap(){
+  for(;;){
+    const m=genMap1();
+    if(m.some(t=>t.type=='start')&&m.some(t=>t.type=='gate')&&m.every(t=>t.next.length>=2))return m;
+  }
+}
+function genMap1(){
   const cell={},T=[],key=(c,r)=>c+','+r;
   for(let c=0;c<COLS;c++)for(let r=0;r<ROWS;r++){
-    if(r!=MID&&Math.random()<.25)continue;
+    if(r!=MID&&Math.random()<.25&&!((c==0||c==COLS-1)&&Math.abs(r-MID)==1))continue;
     const d=Math.abs(r-MID),tier=d==0?1:d<3?2:3;
     const type=c==0&&r==MID?'start':c==COLS-1&&r==MID?'gate':pickType(tier);
     cell[key(c,r)]=T.length;
@@ -112,9 +119,24 @@ function genMap(){
     if((t.r==MID&&dr==0)||Math.random()<.6)link(t.id,u);else skipped.push([t.id,u]);
   }));
   skipped.sort(()=>Math.random()-.5).forEach(([a,b])=>{if(f(a)!=f(b))link(a,b)});
-  const root=f(cell[key(0,MID)]),keep=T.filter(t=>f(t.id)==root),idx={};
+  // 行き止まり（つながりが1本以下）をなくす：隣のマスと道をつなぐ。つなげなければそのマスを消す
+  const dead=new Set(),adj=t=>[[1,0],[-1,0],[0,1],[0,-1]].map(([a,b])=>cell[key(t.c+a,t.r+b)]).filter(u=>u!==undefined);
+  for(let again=true;again;){
+    again=false;
+    for(const t of T){
+      if(dead.has(t.id))continue;
+      if(t.next.filter(n=>!dead.has(n)).length>=2)continue;
+      const cand=adj(t).filter(u=>!dead.has(u)&&!t.next.includes(u));
+      if(cand.length){const u=cand[rnd(cand.length)];t.next.push(u);T[u].next.push(t.id)}
+      else dead.add(t.id);
+      again=true;
+    }
+  }
+  const startId=cell[key(0,MID)],seen=new Set([startId]),q=[startId];
+  while(q.length){const t=T[q.pop()];t.next.forEach(n=>{if(!dead.has(n)&&!seen.has(n)){seen.add(n);q.push(n)}})}
+  const keep=T.filter(t=>seen.has(t.id)),idx={};
   keep.forEach((t,i)=>idx[t.id]=i);
-  return keep.map((t,i)=>({id:i,x:t.x,y:t.y,type:t.type,tier:t.tier,next:t.next.map(n=>idx[n])}));
+  return keep.map((t,i)=>({id:i,x:t.x,y:t.y,type:t.type,tier:t.tier,next:t.next.filter(n=>idx[n]!==undefined).map(n=>idx[n])}));
 }
 
 function newStage(){
@@ -174,11 +196,10 @@ function render(){
   S.sel=Math.max(1,Math.min(S.sel||1,max||1));
   $('#act').innerHTML=OPTS?`<b>${REM}マス進む</b> <span class="sub">光っているマスから、止まる先をタップして選びます</span>`:(atGate
     ?`<b>⛩️ 関所</b> <span class="sub">合計 ${th} 以上で突破。負けても🎲は戻ります</span>`
-    :`<b>移動</b> <span class="sub">🎲を消費して振り、出目ぴったり進んだ先で止まる。本道から遠いマスほど強い報酬</span>`)
+    :`<b>移動</b> <span class="sub">毎ターン、🎲を1個以上使って動く。出目ぴったり進んだ先で止まる。本道から遠いマスほど強い報酬</span>`)
    +`<div class="row"><span>使う🎲 <b id="selv">${S.sel}</b></span>
      <input type="range" id="rg" min="1" max="${Math.max(1,max)}" value="${S.sel}" ${max<1?'disabled':''} aria-label="使う🎲の数">
-     <button class="main" data-a="go" ${max<1?'disabled':''}>${atGate?'挑む':'振る'}</button>
-     <button data-a="skip">ターン終了</button></div>`;
+     <button class="main" data-a="go" ${max<1?'disabled':''}>${atGate?'挑む':'振る'}</button></div>`;
   $('#inv').innerHTML=Object.keys(ITEMS).filter(k=>S.inv[k]>0).map(k=>
     `<button data-k="${k}" title="${ITEMS[k].d}" ${k=='reroll'?'disabled':''}>${ITEMS[k].n} ×${S.inv[k]}</button>`).join('')||'<span class="sub">持ち物なし（タップで使用）</span>';
   $('#log').innerHTML=S.log.slice(-6).map(t=>`<div>${t}</div>`).join('');
@@ -319,7 +340,7 @@ async function stageClear(){
 }
 
 async function act(kind){
-  if(busy)return;busy=true;
+  if(busy||kind!='go')return;busy=true;
   try{
     const atGate=S.map[S.pos].type=='gate';
     if(kind=='go'){
